@@ -784,3 +784,46 @@ func TestMessageEncodingRoundTrip(t *testing.T) {
 		t.Fatalf("round trip mismatch:\n got %+v\nwant %+v", got, m)
 	}
 }
+
+// TestFigure7 checks that a new leader brings each of the follower logs
+// of Figure 7 in the Raft paper in line with its own.
+func TestFigure7(t *testing.T) {
+	leaderTerms := []uint64{1, 1, 1, 4, 4, 5, 5, 6, 6, 6}
+	followers := map[string][]uint64{
+		"a": {1, 1, 1, 4, 4, 5, 5, 6, 6},
+		"b": {1, 1, 1, 4},
+		"c": {1, 1, 1, 4, 4, 5, 5, 6, 6, 6, 6},
+		"d": {1, 1, 1, 4, 4, 5, 5, 6, 6, 6, 7, 7},
+		"e": {1, 1, 1, 4, 4, 4, 4},
+		"f": {1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 3},
+	}
+	voters := []uint64{1, 2, 3}
+	for name, terms := range followers {
+		leader := nodeWithLog(1, voters, leaderTerms...)
+		leader.Term = 7
+		follower := nodeWithLog(2, voters, terms...)
+		follower.Term = 7
+		// Node 3 has an empty log and grants its vote, so node 1 wins
+		// term 8 even when the follower refuses.
+		helper := newTestRaft(3, 10, 1, newStorageWithVoters(voters...))
+		nw := newNetworkFrom(t, leader, follower, helper)
+		nw.elect(1)
+		if leader.state != StateLeader || leader.Term != 8 {
+			t.Fatalf("(%s) leader state=%s term=%d", name, leader.state, leader.Term)
+		}
+		nw.propose(1, "x")
+		le := leader.raftLog.allEntries()
+		fe := follower.raftLog.allEntries()
+		if len(le) != len(fe) {
+			t.Fatalf("(%s) follower has %d entries, leader %d", name, len(fe), len(le))
+		}
+		for i := range le {
+			if le[i].Index != fe[i].Index || le[i].Term != fe[i].Term {
+				t.Fatalf("(%s) entry %d differs: %+v vs %+v", name, i, fe[i], le[i])
+			}
+		}
+		if leader.raftLog.committed != leader.raftLog.lastIndex() {
+			t.Fatalf("(%s) leader committed %d of %d", name, leader.raftLog.committed, leader.raftLog.lastIndex())
+		}
+	}
+}
