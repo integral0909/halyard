@@ -161,14 +161,38 @@ func TestSimCatchesStaleReads(t *testing.T) {
 // three nodes down at once, power loss of the whole cluster, frequent
 // snapshots, splits and replica moves.
 func TestSimHarsh(t *testing.T) {
-	runSeeds(t, "harsh", seeds(t, 15), func(seed int64) (Options, Workload) {
-		return Options{
-				Seed: seed, Nodes: 5, DropProb: 0.1, DupProb: 0.1, MaxDelayMs: 60, MinDelayMs: 1, ClockDrift: 0.2,
-				Crash: vfs.CrashOptions{KeepUnsynced: true, TornProb: 0.7},
-				Host:  func(c *node.Config) { c.SnapshotEntries = 40; c.CatchUpEntries = 5; c.GCTicks = 100 },
-			},
-			Workload{DurationMs: 12000, Faults: true, Splits: 5, Moves: 4, Clients: 8, Keys: 8, MaxDown: 3, PowerLoss: true}
-	})
+	runSeeds(t, "harsh", seeds(t, 15), harsh)
+}
+
+func harsh(seed int64) (Options, Workload) {
+	return Options{
+			Seed: seed, Nodes: 5, DropProb: 0.1, DupProb: 0.1, MaxDelayMs: 60, MinDelayMs: 1, ClockDrift: 0.2,
+			Crash: vfs.CrashOptions{KeepUnsynced: true, TornProb: 0.7},
+			Host:  func(c *node.Config) { c.SnapshotEntries = 40; c.CatchUpEntries = 5; c.GCTicks = 100 },
+		},
+		Workload{DurationMs: 12000, Faults: true, Splits: 5, Moves: 4, Clients: 8, Keys: 8, MaxDown: 3, PowerLoss: true}
+}
+
+// TestSimRegressions replays seeds that once found bugs.
+//
+// Seed 1187 of the harsh workload: after two power losses, an entry
+// proposed by a node before it crashed committed after the restart. Its
+// proposal ID matched a new proposal from the restarted node (IDs started
+// at zero on every start), so a client got the result of the wrong
+// command and two absent-CAS operations both reported success. The fix
+// changes the run, so this seed no longer takes the same path; the exact
+// case is covered by TestStaleEntryDoesNotAnswerNewProposal in node.
+func TestSimRegressions(t *testing.T) {
+	for _, seed := range []int64{1187} {
+		opts, w := harsh(seed)
+		rep, err := Run(opts, w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !rep.OK() {
+			t.Fatalf("regression seed %d failed:\n%s", seed, rep.Failure())
+		}
+	}
 }
 
 // TestSimCatchesMissingFsync turns off fsync and checks that power loss

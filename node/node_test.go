@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/integral0909/halyard/meta"
+	"github.com/integral0909/halyard/raft"
 	"github.com/integral0909/halyard/vfs"
 	"github.com/integral0909/halyard/wire"
 )
@@ -164,5 +165,33 @@ func TestEntryEncoding(t *testing.T) {
 	kind, id, origin, payload, err := decodeEntry(data)
 	if err != nil || kind != entKV || id != 42 || origin != 7 || string(payload) != "payload" {
 		t.Fatalf("decode = %d %d %d %q %v", kind, id, origin, payload, err)
+	}
+}
+
+// TestStaleEntryDoesNotAnswerNewProposal covers a bug found by the
+// simulator: after a restart, an entry proposed by the previous run of a
+// node committed and carried the same proposal ID as a new proposal, so
+// the new request got the old command's result.
+func TestStaleEntryDoesNotAnswerNewProposal(t *testing.T) {
+	mc := newMini(t, 3)
+	mc.run(60)
+	lead := mc.leader(meta.FirstDataGroup)
+	if lead == nil {
+		t.Fatal("no leader")
+	}
+	r := lead.groups[meta.FirstDataGroup]
+	var got []outcome
+	r.propose(entKV, []byte("new command"), func(o outcome) { got = append(got, o) })
+	id := lead.nextID
+	// An entry with the same origin and ID but different content, as if
+	// left over from before a restart.
+	stale := raft.Entry{Index: r.applied + 1, Term: r.term, Data: encodeEntry(entKV, id, lead.ID(), []byte{0})}
+	r.applyEntry(stale)
+	if len(got) != 0 {
+		t.Fatalf("stale entry completed the new proposal: %+v", got)
+	}
+	mc.run(5)
+	if len(got) != 1 {
+		t.Fatalf("the real entry did not complete the proposal: %+v", got)
 	}
 }

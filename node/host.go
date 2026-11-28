@@ -63,7 +63,8 @@ type Config struct {
 	// host asks the controller whether it was removed.
 	GCTicks uint64
 	WAL     wal.Options
-	// Seed drives every random choice the host makes.
+	// Seed drives every random choice the host makes. It must differ
+	// between runs of the same node (the server uses the start time).
 	Seed int64
 	// Logf receives diagnostics; nil discards them.
 	Logf func(format string, args ...any)
@@ -192,6 +193,11 @@ func NewHost(cfg Config, tr Transport) (*Host, error) {
 		calls:      map[uint64]*call{},
 		reports:    map[uint64]*reportState{},
 	}
+	// Proposal, read and call IDs start at a random base. Entries
+	// proposed by an earlier run of this node can still commit after a
+	// restart; with a counter starting at zero, such an entry could match
+	// a new proposal with the same ID and answer the wrong request.
+	h.nextID = uint64(h.rng.Uint32()) << 32
 	if err := h.fs.MkdirAll(h.groupsDir()); err != nil {
 		return nil, err
 	}

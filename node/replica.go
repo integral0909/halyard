@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math/rand"
@@ -72,6 +73,10 @@ type outcome struct {
 type proposal struct {
 	deadline uint64
 	done     func(outcome)
+	// data is the entry as proposed. A proposal is only completed by an
+	// entry with exactly this content, so an entry left over from an
+	// earlier run of this node can never answer a new request.
+	data []byte
 }
 
 type pendingRead struct {
@@ -316,7 +321,7 @@ func (r *replica) applyEntry(e raft.Entry) {
 		default:
 			out = outcome{code: wire.CodeBadRequest, err: "entry kind does not match group"}
 		}
-		r.finish(origin, propID, out)
+		r.finish(origin, propID, e.Data, out)
 	case raft.EntryConfChange:
 		cc, err := raft.UnmarshalConfChange(e.Data)
 		if err != nil {
@@ -333,15 +338,15 @@ func (r *replica) applyEntry(e raft.Entry) {
 			cr := codec.NewReader(cc.Context)
 			propID, origin = cr.Uvarint(), cr.Uvarint()
 		}
-		r.finish(origin, propID, outcome{code: wire.CodeOK})
+		r.finish(origin, propID, e.Data, outcome{code: wire.CodeOK})
 	}
 }
 
-func (r *replica) finish(origin, propID uint64, out outcome) {
+func (r *replica) finish(origin, propID uint64, data []byte, out outcome) {
 	if origin != r.h.id {
 		return
 	}
-	if p := r.proposals[propID]; p != nil {
+	if p := r.proposals[propID]; p != nil && bytes.Equal(p.data, data) {
 		delete(r.proposals, propID)
 		p.done(out)
 	}
@@ -351,11 +356,12 @@ func (r *replica) finish(origin, propID uint64, out outcome) {
 // with an error if it is dropped, times out, or leadership is lost.
 func (r *replica) propose(kind byte, payload []byte, done func(outcome)) {
 	id := r.h.newID()
-	if err := r.rn.Propose(encodeEntry(kind, id, r.h.id, payload)); err != nil {
+	data := encodeEntry(kind, id, r.h.id, payload)
+	if err := r.rn.Propose(data); err != nil {
 		done(outcome{code: wire.CodeNotLeader, leader: r.lead, err: err.Error()})
 		return
 	}
-	r.proposals[id] = &proposal{deadline: r.h.ticks + r.h.cfg.RequestTimeoutTicks, done: done}
+	r.proposals[id] = &proposal{deadline: r.h.ticks + r.h.cfg.RequestTimeoutTicks, done: done, data: data}
 }
 
 func (r *replica) proposeConfChange(cc raft.ConfChange, done func(outcome)) {
@@ -364,6 +370,7 @@ func (r *replica) proposeConfChange(cc raft.ConfChange, done func(outcome)) {
 	w.Uvarint(id)
 	w.Uvarint(r.h.id)
 	cc.Context = w.Buf
+	data := cc.Marshal()
 	if err := r.rn.ProposeConfChange(cc); err != nil {
 		code := wire.CodeNotLeader
 		if errors.Is(err, raft.ErrConfChangePending) {
@@ -372,7 +379,7 @@ func (r *replica) proposeConfChange(cc raft.ConfChange, done func(outcome)) {
 		done(outcome{code: code, leader: r.lead, err: err.Error()})
 		return
 	}
-	r.proposals[id] = &proposal{deadline: r.h.ticks + r.h.cfg.RequestTimeoutTicks, done: done}
+	r.proposals[id] = &proposal{deadline: r.h.ticks + r.h.cfg.RequestTimeoutTicks, done: done, data: data}
 }
 
 // flushReads starts one ReadIndex round for all reads queued since the
