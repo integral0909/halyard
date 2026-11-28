@@ -132,6 +132,10 @@ type Host struct {
 	reports   map[uint64]*reportState
 	gcPending bool
 	closed    bool
+	// deferProcess makes HandleEnvelope and HandleRequest leave the call
+	// to Process to the caller, so that a batch of inputs is processed
+	// (and synced) once.
+	deferProcess bool
 
 	// Metrics counts events for tests and status output.
 	Metrics Metrics
@@ -369,8 +373,15 @@ func (h *Host) HandleEnvelope(env *wire.Envelope) {
 			c.cb(env.Resp)
 		}
 	}
-	h.Process()
+	if !h.deferProcess {
+		h.Process()
+	}
 }
+
+// SetBatching controls whether HandleEnvelope and HandleRequest call
+// Process themselves. With batching on, the caller must call Process
+// after a batch of inputs.
+func (h *Host) SetBatching(on bool) { h.deferProcess = on }
 
 func (h *Host) stepRaft(from uint64, gm *wire.GroupMessage) {
 	r := h.groups[gm.Group]
@@ -411,7 +422,9 @@ func (h *Host) HandleRequest(req *wire.Request, reply func(*wire.Response)) {
 		resp.ID = id
 		reply(resp)
 	})
-	h.Process()
+	if !h.deferProcess {
+		h.Process()
+	}
 }
 
 // Process handles all pending Raft work and flushes outgoing messages. It
