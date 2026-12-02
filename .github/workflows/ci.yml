@@ -30,6 +30,11 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         go: [stable, "1.22"]
+        exclude:
+          # Go 1.22's linker omits LC_UUID, which the dyld on current macOS
+          # runners rejects for race-enabled test binaries.
+          - os: macos-latest
+            go: "1.22"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
